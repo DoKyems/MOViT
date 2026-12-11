@@ -7,4 +7,7 @@ workflows:
       app_store_connect: MOViT
     scripts:
       - name: Confirm Apple processing and existing internal test access
-        script: ruby verify-testflight.rb
+        script: |
+          set -eu
+          app-store-connect get-latest-testflight-build-number 6842790304
+          ruby verify-testflight.rb

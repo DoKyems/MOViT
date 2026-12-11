@@ -13,9 +13,27 @@ def encoded(value)
 end
 
 def apple_token
-  key = OpenSSL::PKey.read(ENV.fetch('APP_STORE_CONNECT_PRIVATE_KEY'))
-  header = {alg: 'ES256', kid: ENV.fetch('APP_STORE_CONNECT_KEY_IDENTIFIER'), typ: 'JWT'}
-  claims = {iss: ENV.fetch('APP_STORE_CONNECT_ISSUER_ID'), iat: Time.now.to_i - 5, exp: Time.now.to_i + 600, aud: 'appstoreconnect-v1'}
+  setting = lambda do |name|
+    value = ENV.fetch(name).strip
+    value = ENV.fetch(value.delete_prefix('@env:')).strip if value.start_with?('@env:')
+    value = File.binread(File.expand_path(value.delete_prefix('@file:'))).strip if value.start_with?('@file:')
+    value
+  end
+  key_id = setting.call('APP_STORE_CONNECT_KEY_IDENTIFIER')
+  issuer = setting.call('APP_STORE_CONNECT_ISSUER_ID')
+  value = setting.call('APP_STORE_CONNECT_PRIVATE_KEY')
+  value = File.binread(value) if value.start_with?('/') && value.bytesize < 512 && File.file?(value)
+  candidates = [value, value.gsub('\\n', "\n"), Base64.decode64(value)]
+  if key_id.match?(/\A[A-Z0-9]+\z/)
+    ['private_keys','~/private_keys','~/.private_keys','~/.appstoreconnect/private_keys'].each do |directory|
+      path = File.expand_path("AuthKey_#{key_id}.p8", directory.start_with?('~') ? File.expand_path(directory) : directory)
+      candidates << File.binread(path) if File.file?(path)
+    end
+  end
+  key = candidates.lazy.map { |candidate| OpenSSL::PKey.read(candidate) rescue nil }.find { |candidate| candidate.is_a?(OpenSSL::PKey::EC) }
+  abort('The CI integration did not supply a usable signing key to this verification step.') unless key
+  header = {alg: 'ES256', kid: key_id, typ: 'JWT'}
+  claims = {iss: issuer, iat: Time.now.to_i - 5, exp: Time.now.to_i + 600, aud: 'appstoreconnect-v1'}
   payload = [header, claims].map { |part| encoded(JSON.generate(part)) }.join('.')
   asn = OpenSSL::ASN1.decode(key.sign('SHA256', payload))
   signature = asn.value.map { |integer| integer.value.to_i.to_s(16).rjust(64, '0') }.join

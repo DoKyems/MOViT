@@ -20,7 +20,7 @@ workflows:
         bundle_identifier: com.motionlab.mobile
     scripts:
       - *unpack
-      - name: Verify login, analysis completion and playback on iPhone
+      - name: Verify analysis layout, coaching guide and saved Markdown on iPhone
         script: |
           set -euo pipefail
           mkdir simulator

@@ -7,21 +7,8 @@ definitions:
         unzip -q movit-ios.zip -d release
         (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
 workflows:
-  ios-check:
-    name: MOViT · Verify iOS build
-    instance_type: mac_mini_m2
-    max_build_duration: 45
-    environment:
-      xcode: "26.4"
-    scripts:
-      - *unpack
-      - name: Compile for iPhone
-        script: |
-          set -euo pipefail
-          xcodebuild -project release/App/App.xcodeproj -scheme App -configuration Release \
-            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
   ios-testflight:
-    name: MOViT · Upload internal test build
+    name: MOViT · Upload TestFlight build
     instance_type: mac_mini_m2
     max_build_duration: 45
     integrations:
@@ -33,18 +20,33 @@ workflows:
         bundle_identifier: com.motionlab.mobile
     scripts:
       - *unpack
+      - name: Check the first-run sport picker on iPhone
+        script: |
+          set -euo pipefail
+          mkdir simulator
+          cd simulator
+          unzip -q ../movit-ios.zip -d release
+          unzip -q ../ios-picker-qa.zip
+          bash ios-qa/run.sh
       - name: Sign and export IPA
         script: |
           set -euo pipefail
           cd release/App
-          xcode-project use-profiles --custom-export-options='{"testFlightInternalTestingOnly":true}'
+          xcode-project use-profiles
+          archive_args="CURRENT_PROJECT_VERSION=${PROJECT_BUILD_NUMBER:?}"
+          if [[ "${MOVIT_APNS_SIGNING:-0}" == 1 ]]; then
+            archive_args="$archive_args CODE_SIGN_ENTITLEMENTS=App/Notifications.entitlements"
+          fi
           xcode-project build-ipa --project App.xcodeproj --scheme App \
-            --archive-xcargs="CURRENT_PROJECT_VERSION=${PROJECT_BUILD_NUMBER:?}" \
+            --archive-xcargs="$archive_args" \
             --ipa-directory="$CM_BUILD_DIR/build/ios/ipa"
+      - name: Upload and confirm internal TestFlight access
+        script: |
+          set -eu
+          app-store-connect publish --path "$CM_BUILD_DIR/build/ios/ipa/*.ipa"
+          ruby verify-testflight.rb
     artifacts:
       - build/ios/ipa/*.ipa
-    publishing:
-      app_store_connect:
-        auth: integration
-        submit_to_testflight: false
-        submit_to_app_store: false
+      - simulator/qa-results/attachments/**/*
+      - simulator/qa-results/events.json
+      - simulator/qa-results/tests.json

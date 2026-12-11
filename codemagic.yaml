@@ -55,6 +55,13 @@ workflows:
     name: MOViT · Upload TestFlight build
     instance_type: mac_mini_m2
     max_build_duration: 45
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: ios-testflight
+          include: true
+      cancel_previous_builds: true
     integrations:
       app_store_connect: MOViT
     environment:
@@ -70,6 +77,7 @@ workflows:
           cd release/App
           latest=$(app-store-connect get-latest-testflight-build-number 6842790304)
           [[ "$latest" =~ ^[0-9]+$ ]]
+          echo "PROJECT_BUILD_NUMBER=$((latest + 1))" >> "$CM_ENV"
           xcode-project use-profiles
           archive_args="CURRENT_PROJECT_VERSION=$((latest + 1))"
           if [[ "${MOVIT_APNS_SIGNING:-0}" == 1 ]]; then
@@ -78,10 +86,10 @@ workflows:
           xcode-project build-ipa --project App.xcodeproj --scheme App \
             --archive-xcargs="$archive_args" \
             --ipa-directory="$CM_BUILD_DIR/build/ios/ipa"
+      - name: Upload to Apple and verify the existing internal TestFlight group
+        script: |
+          set -euo pipefail
+          app-store-connect publish --path "$CM_BUILD_DIR/build/ios/ipa/*.ipa"
+          ruby verify-testflight.rb
     artifacts:
       - build/ios/ipa/*.ipa
-    publishing:
-      app_store_connect:
-        auth: integration
-        submit_to_testflight: false
-        submit_to_app_store: false

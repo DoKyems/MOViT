@@ -84,7 +84,17 @@ if state == 'MISSING_EXPORT_COMPLIANCE' && build.dig('attributes', 'usesNonExemp
   puts 'Existing exempt encryption status applied to the matching release.'
 end
 groups = apple("apps/#{APP}/betaGroups", query: {'limit'=>'200'}).select { |g| g.dig('attributes', 'isInternalGroup') }
-assigned = -> { apple("builds/#{id}/betaGroups", query: {'limit'=>'200'}).map { |g| g['id'] } }
+if groups.empty?
+  internal = apple('betaGroups', method: :post, body: {data: {type: 'betaGroups', attributes: {name: 'MOViT Internal', isInternalGroup: true}, relationships: {app: {data: {type: 'apps', id: APP}}}}})
+  groups << internal
+end
+assigned = lambda do
+  groups.filter_map do |group|
+    next group['id'] if group.dig('attributes','hasAccessToAllBuilds') == true
+    rows = apple("betaGroups/#{group['id']}/builds", query: {'limit'=>'200', 'fields[builds]'=>'version'})
+    group['id'] if rows.any? { |row| row['id'] == id }
+  end
+end
 attached = assigned.call
 occupied = groups.map do |g|
   count = apple("betaGroups/#{g['id']}/betaTesters", query: {'limit'=>'200','fields[betaTesters]'=>'firstName'}).length
@@ -92,17 +102,19 @@ occupied = groups.map do |g|
   [g, count]
 end.select { |_, count| count > 0 }
 unless occupied.any? { |g, _| attached.include?(g['id']) }
-  if occupied.one?
-    group = occupied.first.first
+  if occupied.one? || groups.one?
+    group = occupied.one? ? occupied.first.first : groups.first
+    unless attached.include?(group['id'])
     apple("betaGroups/#{group['id']}/relationships/builds", method: :post, body: {data: [{type: 'builds', id: id}]})
     puts "Assigned to existing internal group: #{group.dig('attributes','name')}"
+    end
   end
 end
 12.times do
   state = detail.call
   attached = assigned.call
   eligible = occupied.filter_map { |g, count| count if attached.include?(g['id']) }
-  puts "Internal test state: #{state}; assigned populated groups: #{eligible.length}"
+  puts "Internal test state: #{state}; assigned groups: #{attached.length}; assigned populated groups: #{eligible.length}"
   exit 0 if state == 'IN_BETA_TESTING' && !eligible.empty?
   break if occupied.empty? || (eligible.empty? && occupied.length > 1)
   sleep 10

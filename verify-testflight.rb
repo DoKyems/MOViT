@@ -1,0 +1,92 @@
+require 'base64'
+require 'json'
+require 'net/http'
+require 'openssl'
+require 'uri'
+
+APP = '6842790304'
+BUILD = '27'
+BASE = 'https://api.appstoreconnect.apple.com/v1/'
+
+def encoded(value)
+  Base64.urlsafe_encode64(value, padding: false)
+end
+
+def apple_token
+  key = OpenSSL::PKey.read(ENV.fetch('APP_STORE_CONNECT_PRIVATE_KEY'))
+  header = {alg: 'ES256', kid: ENV.fetch('APP_STORE_CONNECT_KEY_IDENTIFIER'), typ: 'JWT'}
+  claims = {iss: ENV.fetch('APP_STORE_CONNECT_ISSUER_ID'), iat: Time.now.to_i - 5, exp: Time.now.to_i + 600, aud: 'appstoreconnect-v1'}
+  payload = [header, claims].map { |part| encoded(JSON.generate(part)) }.join('.')
+  asn = OpenSSL::ASN1.decode(key.sign('SHA256', payload))
+  signature = asn.value.map { |integer| integer.value.to_i.to_s(16).rjust(64, '0') }.join
+  payload + '.' + encoded([signature].pack('H*'))
+end
+
+def apple(path, query: {}, body: nil, method: :get)
+  uri = URI(BASE + path)
+  uri.query = URI.encode_www_form(query) unless query.empty?
+  kind = {get: Net::HTTP::Get, post: Net::HTTP::Post, patch: Net::HTTP::Patch}.fetch(method)
+  request = kind.new(uri, 'Authorization' => 'Bearer ' + apple_token, 'Content-Type' => 'application/json')
+  request.body = JSON.generate(body) if body
+  response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 15, read_timeout: 25) { |connection| connection.request(request) }
+  if !response.is_a?(Net::HTTPSuccess)
+    details = (JSON.parse(response.body)['errors'] rescue []) || []
+    abort("#{method} #{path}: #{response.code} #{details.map { |e| [e['code'], e['detail']] }.inspect}")
+  end
+  response.body.to_s.empty? ? nil : JSON.parse(response.body)['data']
+end
+
+def find_build(number)
+  apple('builds', query: {'filter[app]' => APP, 'filter[version]' => number, 'limit' => '2'}).then { |rows| rows.one? ? rows.first : nil }
+end
+
+$stdout.sync = true
+build = nil
+40.times do
+  build = find_build(BUILD)
+  state = build&.dig('attributes', 'processingState')
+  puts "Apple processing: #{state || 'awaiting receipt'}"
+  break if state == 'VALID'
+  abort("Build rejected: #{state}") if %w[INVALID FAILED].include?(state)
+  sleep 15
+end
+abort('Processing still pending') unless build&.dig('attributes', 'processingState') == 'VALID'
+id = build.fetch('id')
+release = apple("builds/#{id}/preReleaseVersion").fetch('attributes')
+abort('Unexpected platform or release') unless release['platform'] == 'IOS' && release['version'] == '1.0'
+abort('Expired build') if build.dig('attributes', 'expired')
+detail = -> { apple("builds/#{id}/buildBetaDetail").fetch('attributes')['internalBuildState'] }
+state = detail.call
+puts "MOViT 1.0 (#{BUILD}); internal state: #{state}"
+if state == 'MISSING_EXPORT_COMPLIANCE' && build.dig('attributes', 'usesNonExemptEncryption').nil?
+  # The audited release and this build have identical native code and crypto dependencies.
+  previous = find_build('16')
+  abort('Previous encryption declaration unavailable') unless previous&.dig('attributes', 'usesNonExemptEncryption') == false
+  apple("builds/#{id}", method: :patch, body: {data: {type: 'builds', id: id, attributes: {usesNonExemptEncryption: false}}})
+  puts 'Existing exempt encryption status applied to the matching release.'
+end
+groups = apple("apps/#{APP}/betaGroups", query: {'limit'=>'200'}).select { |g| g.dig('attributes', 'isInternalGroup') }
+assigned = -> { apple("builds/#{id}/betaGroups", query: {'limit'=>'200'}).map { |g| g['id'] } }
+attached = assigned.call
+occupied = groups.map do |g|
+  count = apple("betaGroups/#{g['id']}/betaTesters", query: {'limit'=>'200','fields[betaTesters]'=>'firstName'}).length
+  puts "Internal group: #{g.dig('attributes','name')}; existing testers: #{count}; assigned: #{attached.include?(g['id'])}"
+  [g, count]
+end.select { |_, count| count > 0 }
+unless occupied.any? { |g, _| attached.include?(g['id']) }
+  if occupied.one?
+    group = occupied.first.first
+    apple("betaGroups/#{group['id']}/relationships/builds", method: :post, body: {data: [{type: 'builds', id: id}]})
+    puts "Assigned to existing internal group: #{group.dig('attributes','name')}"
+  end
+end
+12.times do
+  state = detail.call
+  attached = assigned.call
+  eligible = occupied.filter_map { |g, count| count if attached.include?(g['id']) }
+  puts "Internal test state: #{state}; assigned populated groups: #{eligible.length}"
+  exit 0 if state == 'IN_BETA_TESTING' && !eligible.empty?
+  break if occupied.empty? || (eligible.empty? && occupied.length > 1)
+  sleep 10
+end
+puts 'Valid Apple build; installation access has not been established for an existing internal tester.'

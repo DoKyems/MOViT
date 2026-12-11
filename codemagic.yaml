@@ -1,27 +1,85 @@
-definitions:
-  scripts:
-    - &unpack
-      name: Verify and open the MOViT iOS release
-      script: |
-        set -euo pipefail
-        unzip -qo MOViT-simulator.zip movit-ios.zip 'ios-qa/*'
-        unzip -q movit-ios.zip -d release
-        (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
 workflows:
-  ios-simulator:
-    name: MOViT · iPhone simulator regression
+  ios-kakao-host:
+    name: MOViT iPhone Kakao sign-in domain
     instance_type: mac_mini_m2
-    max_build_duration: 25
+    max_build_duration: 12
     environment:
-      xcode: "26.4"
+      xcode: '26.4'
     scripts:
-      - *unpack
-      - name: Install MOViT and exercise five iPhone sessions
-        script: bash ios-qa/run.sh
+      - name: Verify the live Kakao sign-in domain in the iPhone system prompt
+        script: |
+          set -euo pipefail
+          mkdir -p qa-results
+          unzip -qo MOViT-simulator.zip movit-ios.zip 'ios-qa/test-project.rb'
+          unzip -q movit-ios.zip -d release
+          (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) if ".iOS-" in k for x in d[k] if x["name"]=="iPhone 17 Pro"))')"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          cat > "$PWD/KakaoHostTests.swift" <<'SWIFT'
+          import XCTest
+          import Vision
+
+          final class KakaoHostTests: XCTestCase {
+              func testSystemPromptShowsMovitDomain() throws {
+                  continueAfterFailure = false
+                  let app = XCUIApplication(bundleIdentifier: "com.motionlab.mobile")
+                  let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                  app.launch()
+                  let kakao = app.buttons.matching(NSPredicate(format: "label CONTAINS '카카오 로그인'")).firstMatch
+                  let sport = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'BoardMo' OR label CONTAINS '스노보드'")).firstMatch
+                  let limit = Date().addingTimeInterval(32)
+                  var selectedSport = false
+                  while Date() < limit && !(kakao.exists && kakao.isEnabled && kakao.isHittable) {
+                      if !selectedSport && !kakao.exists && sport.exists && sport.isHittable {
+                          sport.tap()
+                          selectedSport = true
+                      }
+                      RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+                  }
+                  XCTAssertTrue(kakao.exists && kakao.isEnabled && kakao.isHittable, "The MOViT Kakao button must be enabled.")
+                  kakao.tap()
+                  let expected = "movit-app.pages.dev"
+                  let found = NSPredicate(format: "label CONTAINS[c] %@", expected)
+                  let alert1 = app.alerts.matching(found).firstMatch
+                  let alert2 = springboard.alerts.matching(found).firstMatch
+                  let deadline = Date().addingTimeInterval(20)
+                  var visible: String = ""
+                  while Date() < deadline {
+                      if alert1.exists || alert2.exists {
+                          visible = alert1.exists ? alert1.label : alert2.label
+                      } else if let image = XCUIScreen.main.screenshot().image.cgImage {
+                          let recognize = VNRecognizeTextRequest()
+                          recognize.recognitionLevel = .accurate
+                          try? VNImageRequestHandler(cgImage: image, options: [:]).perform([recognize])
+                          visible = (recognize.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                      }
+                      if visible.lowercased().contains(expected) { break }
+                      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                  }
+                  let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                  evidence.name = "MOViT-iOS-Kakao-confirmation"
+                  evidence.lifetime = .keepAlways
+                  add(evidence)
+                  XCTAssertTrue(visible.lowercased().contains(expected), "The iOS popup did not display the MOViT address.")
+                  XCTAssertFalse(visible.lowercased().contains("jinsimwoo"), "The old name is still displayed.")
+                  print("MOVIT IOS KAKAO PROMPT: movit-app.pages.dev; old name absent")
+              }
+          }
+          SWIFT
+          if ! ruby -rxcodeproj -e 'exit'; then gem install xcodeproj -v 1.27.0 --user-install --no-document; fi
+          ruby ios-qa/test-project.rb release/App/App.xcodeproj "$PWD/KakaoHostTests.swift"
+          set +e
+          xcodebuild -project release/App/App.xcodeproj -scheme SimulatorChecks -configuration Release \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            ONLY_ACTIVE_ARCH=YES -resultBundlePath "$PWD/qa-results/native.xcresult" \
+            -derivedDataPath "$PWD/derived" test 2>&1 | tee qa-results/xcode.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [[ -d qa-results/native.xcresult ]]; then
+            xcrun xcresulttool export attachments --path qa-results/native.xcresult --output-path qa-results/attachments || true
+          fi
+          exit "$status"
     artifacts:
-      - qa-results/device.txt
-      - qa-results/events.json
-      - qa-results/fixture.log
-      - qa-results/xcode.log
-      - qa-results/tests.json
       - qa-results/attachments/**/*
+      - qa-results/xcode.log

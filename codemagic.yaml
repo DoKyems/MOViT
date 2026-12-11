@@ -30,7 +30,9 @@ workflows:
     scripts:
       - *unpack
       - name: Install MOViT and exercise five iPhone sessions
-        script: bash ios-qa/run.sh
+        script: |
+          unzip -q ios-qa.zip
+          bash ios-qa/run.sh
     artifacts:
       - qa-results/device.txt
       - qa-results/events.json

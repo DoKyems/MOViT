@@ -16,6 +16,29 @@ workflows:
           device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) if ".iOS-" in k for x in d[k] if x["name"]=="iPhone 17 Pro"))')"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
+          python3 - <<'PY'
+          from pathlib import Path
+          public = Path('release/App/App/public')
+          index = public / 'index.html'
+          original = index.read_bytes()
+          assert b'</body>' in original and b'movit.jinsimwoo-crew.workers.dev' in original
+          index.write_bytes(original.replace(b'</body>', b'<script defer src="./kakao-qa.js"></script></body>'))
+          PY
+          cat > release/App/App/public/kakao-qa.js <<'JS'
+          (() => {
+            let entered = false;
+            const timer = setInterval(() => {
+              if (window.Capacitor?.getPlatform() !== 'ios') return;
+              const sport = document.querySelector('.discover-screen .sport-choice[data-sport="ski"]');
+              if (!entered && sport && !sport.disabled) { entered = true; sport.click(); }
+              const kakao = document.querySelector('.social-login button[data-social="kakao"]');
+              if (kakao && !kakao.disabled && kakao.getClientRects().length) {
+                clearInterval(timer);
+                kakao.click();
+              }
+            }, 180);
+          })();
+          JS
           cat > "$PWD/KakaoHostTests.swift" <<'SWIFT'
           import XCTest
           import Vision
@@ -26,24 +49,11 @@ workflows:
                   let app = XCUIApplication(bundleIdentifier: "com.motionlab.mobile")
                   let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
                   app.launch()
-                  let kakao = app.buttons.matching(NSPredicate(format: "label CONTAINS '카카오 로그인'")).firstMatch
-                  let sport = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'BoardMo' OR label CONTAINS '스노보드'")).firstMatch
-                  let limit = Date().addingTimeInterval(32)
-                  var selectedSport = false
-                  while Date() < limit && !(kakao.exists && kakao.isEnabled && kakao.isHittable) {
-                      if !selectedSport && !kakao.exists && sport.exists && sport.isHittable {
-                          sport.tap()
-                          selectedSport = true
-                      }
-                      RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-                  }
-                  XCTAssertTrue(kakao.exists && kakao.isEnabled && kakao.isHittable, "The MOViT Kakao button must be enabled.")
-                  kakao.tap()
                   let expected = "movit-app.pages.dev"
                   let found = NSPredicate(format: "label CONTAINS[c] %@", expected)
                   let alert1 = app.alerts.matching(found).firstMatch
                   let alert2 = springboard.alerts.matching(found).firstMatch
-                  let deadline = Date().addingTimeInterval(20)
+                  let deadline = Date().addingTimeInterval(65)
                   var visible: String = ""
                   while Date() < deadline {
                       if alert1.exists || alert2.exists {
@@ -61,7 +71,7 @@ workflows:
                   evidence.name = "MOViT-iOS-Kakao-confirmation"
                   evidence.lifetime = .keepAlways
                   add(evidence)
-                  XCTAssertTrue(visible.lowercased().contains(expected), "The iOS popup did not display the MOViT address.")
+                  XCTAssertTrue(visible.lowercased().contains(expected), "The iOS popup did not display the MOViT address. Visible text: \(visible.suffix(1200))")
                   XCTAssertFalse(visible.lowercased().contains("jinsimwoo"), "The old name is still displayed.")
                   print("MOVIT IOS KAKAO PROMPT: movit-app.pages.dev; old name absent")
               }

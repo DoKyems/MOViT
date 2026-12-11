@@ -7,6 +7,15 @@ definitions:
         unzip -q movit-ios.zip -d release
         (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
 workflows:
+  ios-check-internal:
+    name: MOViT · Verify internal TestFlight build 46
+    instance_type: mac_mini_m2
+    max_build_duration: 8
+    integrations:
+      app_store_connect: MOViT
+    scripts:
+      - name: Verify the build and its existing internal group
+        script: node verify-testflight.mjs 46
   ios-store-media:
     name: MOViT · App Store screenshots
     instance_type: mac_mini_m2

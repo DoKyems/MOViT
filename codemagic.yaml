@@ -68,7 +68,7 @@ workflows:
         script: |
           set -euo pipefail
           cd release/App
-          latest=$(app-store-connect get-latest-testflight-build-number 6842790304 --app-store-version=1.0 --platform=IOS)
+          latest=$(app-store-connect get-latest-testflight-build-number 6842790304)
           [[ "$latest" =~ ^[0-9]+$ ]]
           if (( latest < 45 )); then latest=45; fi
           xcode-project use-profiles --custom-export-options='{"testFlightInternalTestingOnly": true}'

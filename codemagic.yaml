@@ -7,6 +7,37 @@ definitions:
         unzip -q movit-ios.zip -d release
         (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
 workflows:
+  ios-store-media:
+    name: MOViT · App Store screenshots
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    environment:
+      xcode: "26.4"
+    scripts:
+      - *unpack
+      - name: Capture iPhone and iPad screens with isolated sample records
+        script: bash store-media/run.sh
+    artifacts:
+      - store-media-results/*.zip
+      - store-media-results/*/*.png
+      - store-media-results/*/server.log
+  ios-simulator:
+    name: MOViT · iPhone simulator regression
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    environment:
+      xcode: "26.4"
+    scripts:
+      - *unpack
+      - name: Install MOViT and exercise five iPhone sessions
+        script: bash ios-qa/run.sh
+    artifacts:
+      - qa-results/device.txt
+      - qa-results/events.json
+      - qa-results/fixture.log
+      - qa-results/xcode.log
+      - qa-results/tests.json
+      - qa-results/attachments/**/*
   ios-check:
     name: MOViT · Verify iOS build
     instance_type: mac_mini_m2
@@ -21,7 +52,7 @@ workflows:
           xcodebuild -project release/App/App.xcodeproj -scheme App -configuration Release \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
   ios-testflight:
-    name: MOViT · Upload internal test build
+    name: MOViT · Upload TestFlight build
     instance_type: mac_mini_m2
     max_build_duration: 45
     integrations:
@@ -37,9 +68,15 @@ workflows:
         script: |
           set -euo pipefail
           cd release/App
-          xcode-project use-profiles --custom-export-options='{"testFlightInternalTestingOnly":true}'
+          latest=$(app-store-connect get-latest-testflight-build-number 6842790304)
+          [[ "$latest" =~ ^[0-9]+$ ]]
+          xcode-project use-profiles
+          archive_args="CURRENT_PROJECT_VERSION=$((latest + 1))"
+          if [[ "${MOVIT_APNS_SIGNING:-0}" == 1 ]]; then
+            archive_args="$archive_args CODE_SIGN_ENTITLEMENTS=App/Notifications.entitlements"
+          fi
           xcode-project build-ipa --project App.xcodeproj --scheme App \
-            --archive-xcargs="CURRENT_PROJECT_VERSION=${PROJECT_BUILD_NUMBER:?}" \
+            --archive-xcargs="$archive_args" \
             --ipa-directory="$CM_BUILD_DIR/build/ios/ipa"
     artifacts:
       - build/ios/ipa/*.ipa

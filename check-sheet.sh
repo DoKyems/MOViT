@@ -43,7 +43,10 @@ scheme.add_build_target(app)
 scheme.add_test_target(tests)
 scheme.set_launch_target(app)
 scheme.save_as(project.path, 'SimulatorChecks', true)
+path='release/App/App.xcodeproj/xcshareddata/xcschemes/SimulatorChecks.xcscheme'
+File.write(path,File.read(path).sub('</LaunchAction>','<StoreKitConfigurationFileReference identifier="../../Tokens.storekit"></StoreKitConfigurationFileReference></LaunchAction>'))
 RUBY
+echo "Compiling isolated iPhone app and Apple StoreKit check"
 set +e
 xcodebuild -project release/App/App.xcodeproj -scheme SimulatorChecks -configuration Release \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \

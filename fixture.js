@@ -10,7 +10,7 @@
  if(native?.nativePromise){
   const fn=native.nativePromise.bind(native);
   native.nativePromise=(plugin,name,args)=>{
-   if(plugin!=='NativePurchases')return fn(plugin,name,args);
+   if(!['NativePurchases','MOViTTokenStore'].includes(plugin))return fn(plugin,name,args);
    calls.push(name);
    return fn(plugin,name,args).then(v=>{calls.push('ok'+(v?.products?.length??''));return v},error=>{calls.push('err-'+String(error?.message).slice(0,70));throw error});
   };

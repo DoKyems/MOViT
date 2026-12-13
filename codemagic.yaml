@@ -10,7 +10,7 @@ workflows:
         - pattern: qa/checkout-sheet
           include: true
     environment:
-      xcode: "26.4"
+      xcode: "26.2"
     scripts:
       - name: Test the native purchase sheet with an isolated Apple catalog
         script: bash check-sheet.sh

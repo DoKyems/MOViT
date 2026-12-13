@@ -34,7 +34,8 @@ final class StoreTests: XCTestCase {
     }
     @MainActor func testLocalAppleCheckout() async throws {
         #if targetEnvironment(simulator)
-        let session = try SKTestSession(configurationFileNamed:"Tokens")
+        let config = try XCTUnwrap(Bundle.main.url(forResource:"Tokens", withExtension:"storekit"))
+        let session = try SKTestSession(contentsOf:config)
         session.resetToDefaultState()
         session.clearTransactions()
         session.storefront="KOR"
@@ -48,7 +49,7 @@ final class StoreTests: XCTestCase {
             try await Task.sleep(nanoseconds:800_000_000)
         }
         guard list.count == 6, list.allSatisfy({$0.displayName.hasPrefix("MOViT Test")}) else {
-            print("STORE-QA No local test catalog. No transaction requested.")
+            print("STORE-QA No local test catalog. Received \(list.count) products. No transaction requested.")
             throw XCTSkip("Not using the isolated local StoreKit file")
         }
         print("STORE-QA Local catalog confirmed. Six test products.")

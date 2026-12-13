@@ -4,7 +4,7 @@ export LANG=en_US.UTF-8
 mkdir -p results
 unzip -q movit-ios.zip -d release
 (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
-device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in reversed(list(groups)) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d["isAvailable"]))')"
+device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in groups if ".iOS-26-2" in k for d in groups[k] if d["name"]=="iPhone 17 Pro" and d["isAvailable"]))')"
 xcrun simctl boot "$device" || xcrun simctl list devices booted | grep -F "$device"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl list devices booted
@@ -59,7 +59,7 @@ echo "Compiling isolated iPhone app and Apple StoreKit check"
 watcher=$!
 trap 'kill "$watcher" 2>/dev/null || true' EXIT
 set +e
-xcodebuild -project release/App/App.xcodeproj -scheme SimulatorChecks -configuration Release \
+xcodebuild -project release/App/App.xcodeproj -scheme SimulatorChecks -configuration Debug \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \
   -resultBundlePath "$PWD/results/native.xcresult" -derivedDataPath "$PWD/derived" \
   test 2>&1 | tee results/xcode.log | awk '/Test Case|Testing started|error:|failed|STORE-QA/ {print; fflush()}' | tee results/summary.txt

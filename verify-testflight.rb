@@ -59,7 +59,39 @@ def find_build(number)
   apple('builds', query: {'filter[app]' => APP, 'filter[version]' => number, 'limit' => '2'}).then { |rows| rows.one? ? rows.first : nil }
 end
 
+# Read-only cross-check of the token packs for this app. Never log API bodies
+# or signing data. An unavailable catalogue must not block internal testing.
+def check_token_catalog
+  get = lambda do |path|
+    uri = URI('https://api.appstoreconnect.apple.com/' + path)
+    request = Net::HTTP::Get.new(uri, 'Authorization' => 'Bearer ' + apple_token)
+    res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 10) { |http| http.request(request) }
+    unless res.is_a?(Net::HTTPSuccess)
+      puts "Store catalogue HTTP #{res.code}"
+      next nil
+    end
+    JSON.parse(res.body)
+  end
+  products = get.call("v1/apps/#{APP}/inAppPurchasesV2?limit=200")&.fetch('data')
+  return unless products
+  [100,300,600,1500,3500,7500].each do |size|
+    item = products.find { |row| row.dig('attributes','productId') == "com.motionlab.mobile.tokens.#{size}" }
+    unless item
+      puts "Token pack #{size}: missing"
+      next
+    end
+    details = item.fetch('attributes')
+    availability = get.call("v2/inAppPurchases/#{item.fetch('id')}/inAppPurchaseAvailability")&.dig('data','id')
+    territories = availability && get.call("v1/inAppPurchaseAvailabilities/#{availability}/relationships/availableTerritories?limit=200")&.dig('data')
+    korea = territories ? territories.any? { |t| t['id'] == 'KOR' } : 'unknown'
+    puts "Token pack #{size}: #{details['state']} type=#{details['inAppPurchaseType']} KOR=#{korea}"
+  end
+rescue StandardError => e
+  puts "Store catalogue check unavailable (#{e.class})"
+end
+
 $stdout.sync = true
+check_token_catalog
 build = nil
 40.times do
   build = find_build(BUILD)

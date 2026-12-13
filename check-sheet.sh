@@ -4,6 +4,9 @@ export LANG=en_US.UTF-8
 mkdir -p results
 unzip -q movit-ios.zip -d release
 (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+# The App Store handoff contains release files only. Recreate the one-line
+# Capacitor debug config in the disposable simulator checkout.
+echo 'CAPACITOR_DEBUG = true' > release/debug.xcconfig
 device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in groups if ".iOS-26-2" in k for d in groups[k] if d["name"]=="iPhone 17 Pro" and d["isAvailable"]))')"
 xcrun simctl boot "$device" || xcrun simctl list devices booted | grep -F "$device"
 xcrun simctl bootstatus "$device" -b

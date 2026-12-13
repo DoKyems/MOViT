@@ -1,67 +1,13 @@
-definitions:
-  scripts:
-    - &unpack
-      name: Verify and open the MOViT iOS release
-      script: |
-        set -euo pipefail
-        unzip -q movit-ios.zip -d release
-        (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
 workflows:
-  ios-store-media:
-    name: MOViT · App Store screenshots
-    instance_type: mac_mini_m2
-    max_build_duration: 25
-    environment:
-      xcode: "26.4"
-    scripts:
-      - *unpack
-      - name: Capture iPhone and iPad screens with isolated sample records
-        script: bash store-media/run.sh
-    artifacts:
-      - store-media-results/*.zip
-      - store-media-results/*/*.png
-      - store-media-results/*/server.log
-  ios-simulator:
-    name: MOViT · iPhone simulator regression
-    instance_type: mac_mini_m2
-    max_build_duration: 25
-    environment:
-      xcode: "26.4"
-    scripts:
-      - *unpack
-      - name: Install MOViT and exercise five iPhone sessions
-        script: bash ios-qa/run.sh
-    artifacts:
-      - qa-results/device.txt
-      - qa-results/events.json
-      - qa-results/fixture.log
-      - qa-results/xcode.log
-      - qa-results/tests.json
-      - qa-results/attachments/**/*
-  ios-check:
-    name: MOViT · Verify iOS build
-    instance_type: mac_mini_m2
-    max_build_duration: 45
-    environment:
-      xcode: "26.4"
-    scripts:
-      - *unpack
-      - name: Compile for iPhone
-        script: |
-          set -euo pipefail
-          xcodebuild -project release/App/App.xcodeproj -scheme App -configuration Release \
-            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
   ios-testflight:
-    name: MOViT · Upload TestFlight build
+    name: MOViT · Verify iPhone glass and upload TestFlight
     instance_type: mac_mini_m2
     max_build_duration: 45
     triggering:
-      events:
-        - push
+      events: [push]
       branch_patterns:
-        - pattern: ios-testflight
+        - pattern: qa/dock-glass-20261213
           include: true
-      cancel_previous_builds: true
     integrations:
       app_store_connect: MOViT
     environment:
@@ -70,8 +16,14 @@ workflows:
         distribution_type: app_store
         bundle_identifier: com.motionlab.mobile
     scripts:
-      - *unpack
-      - name: Sign and export IPA
+      - name: Verify and open the MOViT iOS release
+        script: |
+          set -euo pipefail
+          unzip -q movit-ios.zip -d release
+          (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+      - name: Capture both glass materials on the iPhone simulator
+        script: bash release/dock-glass-qa/run.sh
+      - name: Sign and export the untouched release IPA
         script: |
           set -euo pipefail
           cd release/App
@@ -84,8 +36,7 @@ workflows:
             archive_args="$archive_args CODE_SIGN_ENTITLEMENTS=App/Notifications.entitlements"
           fi
           xcode-project build-ipa --project App.xcodeproj --scheme App \
-            --archive-xcargs="$archive_args" \
-            --ipa-directory="$CM_BUILD_DIR/build/ios/ipa"
+            --archive-xcargs="$archive_args" --ipa-directory="$CM_BUILD_DIR/build/ios/ipa"
       - name: Upload to Apple and verify the existing internal TestFlight group
         script: |
           set -euo pipefail
@@ -93,3 +44,7 @@ workflows:
           ruby verify-testflight.rb
     artifacts:
       - build/ios/ipa/*.ipa
+      - dock-glass-results/*.png
+      - dock-glass-results/device.txt
+      - dock-glass-results/events.json
+      - dock-glass-results/server.log

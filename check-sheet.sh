@@ -27,7 +27,7 @@ if ! ruby -rxcodeproj -e 'exit'; then gem install xcodeproj -v 1.27.0 --user-ins
 ruby -rxcodeproj - <<'RUBY'
 project = Xcodeproj::Project.open('release/App/App.xcodeproj')
 app = project.targets.find { |t| t.name == 'App' }
-tests = project.new_target(:ui_test_bundle, 'SimulatorChecks', :ios, '15.0')
+tests = project.new_target(:unit_test_bundle, 'SimulatorChecks', :ios, '15.0')
 tests.product_name = 'SimulatorChecks'
 tests.add_dependency(app)
 tests.add_file_references([project.main_group.new_file(File.expand_path('StoreTests.swift'))])
@@ -35,7 +35,7 @@ catalog = project.main_group.new_file('Tokens.storekit')
 tests.resources_build_phase.add_file_reference(catalog)
 app.resources_build_phase.add_file_reference(catalog)
 tests.build_configurations.each do |cfg|
-  cfg.build_settings.merge!({'GENERATE_INFOPLIST_FILE'=>'YES','SWIFT_VERSION'=>'5.0','PRODUCT_NAME'=>'SimulatorChecks','EXECUTABLE_NAME'=>'SimulatorChecks','PRODUCT_BUNDLE_IDENTIFIER'=>'com.motionlab.simulatorchecks','TEST_TARGET_NAME'=>'App','TARGETED_DEVICE_FAMILY'=>'1,2'})
+  cfg.build_settings.merge!({'GENERATE_INFOPLIST_FILE'=>'YES','SWIFT_VERSION'=>'5.0','PRODUCT_NAME'=>'SimulatorChecks','EXECUTABLE_NAME'=>'SimulatorChecks','PRODUCT_BUNDLE_IDENTIFIER'=>'com.motionlab.simulatorchecks','TEST_HOST'=>'$(BUILT_PRODUCTS_DIR)/App.app/App','BUNDLE_LOADER'=>'$(TEST_HOST)','TARGETED_DEVICE_FAMILY'=>'1,2'})
 end
 project.save
 scheme = Xcodeproj::XCScheme.new
@@ -47,6 +47,17 @@ path='release/App/App.xcodeproj/xcshareddata/xcschemes/SimulatorChecks.xcscheme'
 File.write(path,File.read(path).sub('</LaunchAction>','<StoreKitConfigurationFileReference identifier="../../Tokens.storekit"></StoreKitConfigurationFileReference></LaunchAction>'))
 RUBY
 echo "Compiling isolated iPhone app and Apple StoreKit check"
+(
+  while sleep 1; do
+    container=$(xcrun simctl get_app_container "$device" com.motionlab.mobile data 2>/dev/null) || continue
+    if [[ -f "$container/Documents/movit-sheet-ready" ]]; then
+      xcrun simctl io "$device" screenshot results/storekit-confirmation.png
+      break
+    fi
+  done
+) &
+watcher=$!
+trap 'kill "$watcher" 2>/dev/null || true' EXIT
 set +e
 xcodebuild -project release/App/App.xcodeproj -scheme SimulatorChecks -configuration Release \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \

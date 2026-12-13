@@ -6,6 +6,8 @@
  const account='d202fe5f-d45a-579b-a371-98023bbca82b';
  const membership={plan:'free',preferred_sport:'snowboard',remaining_seconds:20,products,grants:[],usage:[],payment:'not_configured'};
  const calls=[];
+ const waitForCatalog = new Promise(done=>window.qaStart=done);
+ window.qaDelivered=0;
  const native=window.Capacitor;
  if(native?.nativePromise){
   const fn=native.nativePromise.bind(native);
@@ -21,13 +23,17 @@
   if(dest.protocol==='capacitor:'&&!dest.pathname.startsWith('/api/'))return saved(url,options);
   const respond=(x,status=200)=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'},status});
   const path=dest.pathname;
-  if(path==='/api/me')return respond({id:'11111111111111111111111111111111',role:'customer',name:'Simulator',agreement_required:false});
+  if(path==='/api/me'){
+   await waitForCatalog;
+   return respond({id:'11111111111111111111111111111111',role:'customer',name:'Simulator',agreement_required:false});
+  }
   if(path==='/api/membership')return respond(membership);
   if(path==='/api/store/catalog'){calls.push('catalog');return respond({products:sku,account,stores:['appstore']});}
   if(path==='/api/store/claim'){
    const payload=JSON.parse(options.body);
    if(!sku[payload.product]||payload.store!=='appstore'||payload.proof?.split('.').length!==3)return respond({detail:'Simulator incomplete'},422);
    calls.push('claim');
+   window.qaDelivered++;
    membership.remaining_seconds+=Number(sku[payload.product].slice(4));
    return respond({delivered:true});
   }

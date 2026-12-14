@@ -23,7 +23,7 @@ jobs:
   check:
     if: github.repository == 'DoKyems/movit-ios-build' && github.ref == 'refs/heads/main'
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Fetch only the approved MOViT iOS source archive
         env:
@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/movit-simulator-tools.zip?ref=$GITHUB_SHA" -o tools.zip
-          echo "fd1c1716fd827d84d6836f38d0772c4a2e3a2ad2ce636879dec30d8599c37d98  tools.zip" | shasum -a 256 -c -
+          echo "2e859194dc697bbf4dc0f4521fb06d5be0a7c619fe4d2fbe07b44f5280535981  tools.zip" | shasum -a 256 -c -
           unzip -q tools.zip
       - name: Capture store screens on iPhone and iPad
         if: inputs.simulator

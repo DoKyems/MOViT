@@ -34,10 +34,10 @@ jobs:
           set -euo pipefail
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
           [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          test "$REVISION" = "c7ab344c9a1297f452af00f0f98116d9ea0f56a2"
-          test "$DIGEST" = "bdafd8e183a0f60d0cc1047e6fca6bb1f429ebe5c4cf5bf093505a6b6e876ac4"
+          test "$REVISION" = "dfb267cc581ef0311cb956ff97628774e31cb2e8"
+          test "$DIGEST" = "fbdb27dd8e95ef4aeb003d89f47b4a76e07c12b1c570ad95f7126ba10e023f62"
           repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/git/ref/heads/qa/ios-review-20261215-bdafd8e" --jq .object.sha)" = "$REVISION"
+          test "$(gh api "$repo/git/ref/heads/qa-ios-playback-20261215-fbdb27d" --jq .object.sha)" = "$REVISION"
           curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/$repo/contents/movit-ios.zip?ref=$REVISION" -o movit-ios.zip
           echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
           unzip -q movit-ios.zip -d release

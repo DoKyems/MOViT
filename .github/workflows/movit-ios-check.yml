@@ -39,9 +39,18 @@ jobs:
       - name: Compile for iPhone without access to signing secrets
         run: |
           set -euo pipefail
-          if [[ -d /Applications/Xcode_26.4.app ]]; then
-            export DEVELOPER_DIR=/Applications/Xcode_26.4.app/Contents/Developer
-          fi
+          export DEVELOPER_DIR="$(python3 - <<'PY'
+          from pathlib import Path
+          import re
+          versions = {}
+          for app in Path('/Applications').glob('Xcode_*.app'):
+              m = re.fullmatch(r'Xcode_([0-9.]+)\.app', app.name)
+              if m:
+                  versions[tuple(map(int, m[1].split('.')))] = app
+          print(versions[max(versions)]/'Contents'/'Developer')
+          PY
+          )"
+          xcrun --sdk iphoneos --show-sdk-version
           xcodebuild -version
           xcodebuild -quiet -project release/App/App.xcodeproj -scheme App -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Derived" \

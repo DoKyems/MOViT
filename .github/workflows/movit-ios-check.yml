@@ -32,7 +32,7 @@ jobs:
           [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
           repo="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$repo/branches/ios-testflight" --jq .commit.sha)" = "$REVISION"
-          gh api "$repo/contents/movit-ios.zip?ref=$REVISION" -H 'Accept: application/vnd.github.raw+json' > movit-ios.zip
+          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/$repo/contents/movit-ios.zip?ref=$REVISION" -o movit-ios.zip
           echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
           unzip -q movit-ios.zip -d release
           (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)

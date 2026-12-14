@@ -1,0 +1,119 @@
+name: MOViT internal TestFlight
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full ios-testflight commit SHA
+        required: true
+        type: string
+      digest:
+        description: SHA256 of movit-ios.zip
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: movit-ios-publish
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'DoKyems/movit-ios-build' && github.actor == 'DoKyems' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Fetch only the approved MOViT iOS source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/branches/ios-testflight" --jq .commit.sha)" = "$REVISION"
+          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/$repo/contents/movit-ios.zip?ref=$REVISION" -o movit-ios.zip
+          echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
+          unzip -q movit-ios.zip -d release
+          (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+      - name: Select a stable Xcode version
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(python3 - <<'PY'
+          from pathlib import Path
+          import re
+          versions = {}
+          for app in Path('/Applications').glob('Xcode_*.app'):
+              m = re.fullmatch(r'Xcode_([0-9.]+)\.app', app.name)
+              if m:
+                  versions[tuple(map(int, m[1].split('.')))] = app
+          print(versions[max(versions)]/'Contents'/'Developer')
+          PY
+          )"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -version
+      - name: Verify Apple release helper and install the pinned signing CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/verify-testflight.rb?ref=$REVISION" -o verify-testflight.rb
+          echo "6a96b5ce88e7e300238c6e805e244252f8ac4602a0ae6f15a3c53756812dece3  verify-testflight.rb" | shasum -a 256 -c -
+          ruby -c verify-testflight.rb
+          unset GH_TOKEN
+          python3 -m venv "$RUNNER_TEMP/ioscli"
+          bin="$RUNNER_TEMP/ioscli/bin"
+          "$bin/pip" download --only-binary=:all: --no-deps -d "$RUNNER_TEMP" codemagic-cli-tools==0.73.2
+          wheel="$RUNNER_TEMP/codemagic_cli_tools-0.73.2-py3-none-any.whl"
+          echo "090b3ac57f82775ea6d780073f5999a2dfae9d367992f2891e76412c3ae372a7  $wheel" | shasum -a 256 -c -
+          "$bin/pip" install --only-binary=:all: "$wheel"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/app-store-connect" fetch-signing-files --help | grep -q -- '--strict-match-identifier'
+      - name: Fetch only MOViT signing resources and determine the next build
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$APP_STORE_CONNECT_ISSUER_ID" && test -n "$APP_STORE_CONNECT_KEY_IDENTIFIER" || exit 1
+          test -n "$APP_STORE_CONNECT_PRIVATE_KEY" && test -n "$CERTIFICATE_PRIVATE_KEY" || exit 1
+          latest="$(app-store-connect get-latest-testflight-build-number 6842790304)"
+          [[ "$latest" =~ ^[1-9][0-9]*$ ]] && (( latest >= 72 )) || exit 1
+          echo "PROJECT_BUILD_NUMBER=$((latest + 1))" >> "$GITHUB_ENV"
+          keychain initialize
+          app-store-connect fetch-signing-files com.motionlab.mobile --strict-match-identifier --type IOS_APP_STORE --create
+          keychain add-certificates
+      - name: Sign the release and verify the exported app
+        run: |
+          set -euo pipefail
+          cd release/App
+          xcode-project use-profiles
+          xcode-project build-ipa --project App.xcodeproj --scheme App --archive-xcargs="CURRENT_PROJECT_VERSION=$PROJECT_BUILD_NUMBER" --ipa-directory="$RUNNER_TEMP/ipa"
+          set -- "$RUNNER_TEMP"/ipa/*.ipa
+          test "$#" = 1 && test -s "$1" || exit 1
+          unzip -q "$1" -d "$RUNNER_TEMP/verify"
+          app="$RUNNER_TEMP/verify/Payload/App.app"
+          codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=ZF7G8H34NC'
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.motionlab.mobile
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 1.0
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$PROJECT_BUILD_NUMBER"
+          test -s "$app/PrivacyInfo.xcprivacy"
+          cmp App/public/mobile-app.js "$app/public/mobile-app.js"
+          cmp App/public/index.html "$app/public/index.html"
+          test ! -e "$app/public/store-capture.js"
+          test ! -e "$app/public/simulator-check.js"
+      - name: Upload to TestFlight and verify the existing internal group
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          app-store-connect publish --path "$RUNNER_TEMP/ipa/*.ipa"
+          ruby verify-testflight.rb
+          echo "MOViT 1.0 ($PROJECT_BUILD_NUMBER) is available to internal testers. No App Review submission." >> "$GITHUB_STEP_SUMMARY"

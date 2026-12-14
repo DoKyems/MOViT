@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: Full ios-testflight commit SHA
+        description: Full MOViT QA source commit SHA
         required: true
         type: string
       digest:
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   check:
-    if: github.repository == 'DoKyems/movit-ios-build' && github.ref == 'refs/heads/main'
+    if: github.repository == 'DoKyems/MOViT' && github.event.repository.private && github.actor == 'DoKyems' && github.ref == 'refs/heads/qa-ios-mac-20261215-bdafd8e'
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -34,8 +34,10 @@ jobs:
           set -euo pipefail
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
           [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          test "$REVISION" = "c7ab344c9a1297f452af00f0f98116d9ea0f56a2"
+          test "$DIGEST" = "bdafd8e183a0f60d0cc1047e6fca6bb1f429ebe5c4cf5bf093505a6b6e876ac4"
           repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/branches/ios-testflight" --jq .commit.sha)" = "$REVISION"
+          test "$(gh api "$repo/git/ref/heads/qa/ios-review-20261215-bdafd8e" --jq .object.sha)" = "$REVISION"
           curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/$repo/contents/movit-ios.zip?ref=$REVISION" -o movit-ios.zip
           echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
           unzip -q movit-ios.zip -d release
@@ -74,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/movit-simulator-tools.zip?ref=$GITHUB_SHA" -o tools.zip
-          echo "2e859194dc697bbf4dc0f4521fb06d5be0a7c619fe4d2fbe07b44f5280535981  tools.zip" | shasum -a 256 -c -
+          echo "6c63c7e2d138e2ff8d673a5313a28757eb4dab12106fb2794df51b06d76f4c4c  tools.zip" | shasum -a 256 -c -
           unzip -q tools.zip
       - name: Capture store screens on iPhone and iPad
         if: inputs.simulator

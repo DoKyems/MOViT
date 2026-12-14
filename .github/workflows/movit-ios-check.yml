@@ -1,0 +1,54 @@
+name: MOViT iPhone release check
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full ios-testflight commit SHA
+        required: true
+        type: string
+      digest:
+        description: SHA256 of movit-ios.zip
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: movit-iphone-check
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'DoKyems/movit-ios-build' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Fetch only the approved MOViT iOS source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/branches/ios-testflight" --jq .commit.sha)" = "$REVISION"
+          gh api "$repo/contents/movit-ios.zip?ref=$REVISION" -H 'Accept: application/vnd.github.raw+json' > movit-ios.zip
+          echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
+          unzip -q movit-ios.zip -d release
+          (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+      - name: Compile for iPhone without access to signing secrets
+        run: |
+          set -euo pipefail
+          if [[ -d /Applications/Xcode_26.4.app ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcodebuild -quiet -project release/App/App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Derived" \
+            CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/App.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.motionlab.mobile
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 1.0
+          test -s "$app/public/mobile-app.js"
+          test -s "$app/PrivacyInfo.xcprivacy"
+          echo 'MOViT iPhone Release compiled. No signing, upload or review submission.' >> "$GITHUB_STEP_SUMMARY"

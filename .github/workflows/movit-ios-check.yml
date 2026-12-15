@@ -182,11 +182,13 @@ jobs:
                   for (key,alignment) in [("small","start"),("large","end")] {
                       let selector = key == "small" ? "pack100" : "pack7500"
                       if key == "large" {
-                          _ = try await web.evaluateJavaScript("document.querySelector('[data-product=" + selector + "]').closest('article').scrollIntoView({block:'center',behavior:'instant'}); true")
+                          _ = try await web.evaluateJavaScript("document.querySelector('.plan-grid').scrollIntoView({block:'center',behavior:'instant'}); true")
                       }
                       try await Task.sleep(nanoseconds:1_300_000_000)
                       let labels=try await web.evaluateJavaScript("Array.from(document.querySelectorAll('[data-product]')).map(el=>[el.dataset.product,el.closest('article').querySelector('.plan-allowance').innerText,Math.round(el.getBoundingClientRect().bottom)]).join(' / ')")
                       print("STORE-QA Catalog \(key) \(alignment) \(labels as? String ?? "")")
+                      let fits = try await web.evaluateJavaScript("(()=>{const bar=document.querySelector('.app-header').getBoundingClientRect();const rows=Array.from(document.querySelectorAll('[data-product]')).map(el=>el.closest('article').getBoundingClientRect());return rows.length===6 && rows.slice(0,"+(key=="large" ? "6" : "4")+").every(r=>r.top>bar.bottom && r.bottom < innerHeight - 80)})()")
+                      XCTAssertEqual(fits as? Bool,true,"Purchase cards intersect fixed navigation")
                       try Data().write(to:folder.appendingPathComponent("catalog-"+key))
                       for _ in 0..<120 {
                           if FileManager.default.fileExists(atPath:folder.appendingPathComponent("captured-"+key).path){break}
@@ -211,6 +213,7 @@ jobs:
                   let observer = Task { @MainActor in
                       for await entry in StoreKit.Transaction.updates {
                           if Task.isCancelled { break }
+                          if case .unverified(_, _) = entry { print("STORE-QA Received an unverifiable transaction update") }
                           if case .verified(let tx) = entry, tx.productID == ids[0], tx.revocationDate != nil {
                               eventConfirmed = true
                               print("STORE-QA Verified revoked consumable via Transaction.updates")
@@ -252,6 +255,16 @@ jobs:
           mkdir -p results
           unzip -q movit-ios.zip -d release
           (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+          python3 - <<'PY'
+          import hashlib, pathlib
+          css=pathlib.Path('release/App/App/public/control-geometry.css')
+          start=css.read_bytes()
+          assert hashlib.sha256(start).hexdigest()=='347c3e89f9d747038ac826999ae40cc9be4f25ce3f90339cee06bc9c4a9be368'
+          end=start[:342]+'/* Keep product names and prices out of the fixed sport/profile controls. */\nhtml body.cms-ui:has(> #app .membership-page) > .app-header {\n  background-color: #edf5fc !important;\n}\nhtml[data-theme=dark] body.cms-ui:has(> #app .membership-page) > .app-header {\n  background-color: #000 !important;\n}\nhtml body.cms-ui #app .membership-page :is(.plan-card, .choose-plan, [data-store-recover]) {\n  scroll-margin-block-start: calc(60px + env(safe-area-inset-top,0px));\n  scroll-margin-block-end: calc(80px + env(safe-area-inset-bottom,0px));\n}\nhtml body.cms-ui #app .membership-page .balance-card small {\n  color: #edf5fc !important;\n  opacity: 1;\n}\n'.encode('utf-8')+start[342:]
+          assert hashlib.sha256(end).hexdigest()=='6a3947634ae39eceaf3012b7f0d508bad35ffac398455f12c07b6744c5b6ed6e'
+          css.write_bytes(end)
+          print("STORE-QA Verified current release stylesheet")
+          PY
           # The App Store handoff contains release files only. Recreate the one-line
           # Capacitor debug config in the disposable simulator checkout.
           echo 'CAPACITOR_DEBUG = true' > release/debug.xcconfig

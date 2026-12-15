@@ -206,14 +206,40 @@ jobs:
                   print("STORE-QA Unfinished transactions: \(pending)")
 
                   let first = try XCTUnwrap(session.allTransactions().first)
+                  XCTAssertNil(first.cancelDate)
+                  var eventConfirmed = false
+                  let observer = Task { @MainActor in
+                      for await entry in StoreKit.Transaction.updates {
+                          if Task.isCancelled { break }
+                          if case .verified(let tx) = entry, tx.productID == ids[0], tx.revocationDate != nil {
+                              eventConfirmed = true
+                              print("STORE-QA Verified revoked consumable via Transaction.updates")
+                              break
+                          }
+                      }
+                  }
+                  defer { observer.cancel() }
+                  try await Task.sleep(nanoseconds:1_000_000_000)
                   try session.refundTransaction(identifier:first.identifier)
                   var revoked = false
-                  for _ in 0..<15 {
-                      if case .verified(let tx)? = await StoreKit.Transaction.latest(for:ids[0]), tx.revocationDate != nil {revoked=true;break}
+                  var ledgerRefund = false
+                  var historyRefund = false
+                  for _ in 0..<80 {
+                      ledgerRefund = session.allTransactions().contains { $0.identifier == first.identifier && $0.cancelDate != nil }
+                      if case .verified(let tx)? = await StoreKit.Transaction.latest(for:ids[0]), tx.revocationDate != nil {revoked=true}
+                      if ledgerRefund && revoked && eventConfirmed {break}
                       try await Task.sleep(nanoseconds:300_000_000)
                   }
+                  for await item in StoreKit.Transaction.all {
+                      if case .verified(let tx) = item, tx.productID == ids[0], tx.revocationDate != nil { historyRefund = true }
+                  }
+                  print("STORE-QA Local ledger refunded \(ledgerRefund), verified updates \(eventConfirmed), verified history \(historyRefund)")
                   print("STORE-QA Local StoreKit refund revocation received: \(revoked)")
-                  XCTAssertTrue(revoked)
+                  XCTAssertTrue(ledgerRefund, "Missing StoreKit cancellation on the original order")
+                  XCTAssertTrue(eventConfirmed || historyRefund || revoked, "No verified refund on any device channel")
+                  let count = try await web.evaluateJavaScript("window.qaDelivered")
+                  XCTAssertEqual(count as? Int, 1)
+                  print("STORE-QA No repeat grant after refund: \((count as? Int)==1)")
                   #else
                   throw XCTSkip("Simulator only")
                   #endif

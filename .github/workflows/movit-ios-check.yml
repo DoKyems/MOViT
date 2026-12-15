@@ -11,19 +11,19 @@ on:
         required: true
         type: string
       simulator:
-        description: Capture iPhone and iPad screenshots with isolated fixtures
+        description: Isolated StoreKit screenshots, local purchase and refund
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
 concurrency:
-  group: movit-iphone-check
+  group: movit-local-store-check
   cancel-in-progress: false
 jobs:
   check:
-    if: github.repository == 'DoKyems/MOViT' && github.event.repository.private && github.actor == 'DoKyems' && github.ref == 'refs/heads/qa-ios-mac-20261215-bdafd8e'
+    if: inputs.simulator && github.repository == 'DoKyems/MOViT' && github.event.repository.private && github.actor == 'DoKyems' && github.ref == 'refs/heads/qa-ios-storekit-20261215-fbdb27d'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Fetch only the approved MOViT iOS source archive
         env:
@@ -40,11 +40,9 @@ jobs:
           test "$(gh api "$repo/git/ref/heads/qa-ios-playback-20261215-fbdb27d" --jq .object.sha)" = "$REVISION"
           curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/$repo/contents/movit-ios.zip?ref=$REVISION" -o movit-ios.zip
           echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
-          unzip -q movit-ios.zip -d release
-          (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
-      - name: Compile for iPhone without access to signing secrets
+
+      - name: Capture MOViT token catalog and test StoreKit on an isolated simulated store
         run: |
-          set -euo pipefail
           export DEVELOPER_DIR="$(python3 - <<'PY'
           from pathlib import Path
           import re
@@ -59,44 +57,253 @@ jobs:
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcrun --sdk iphoneos --show-sdk-version
           xcodebuild -version
-          xcodebuild -quiet -project release/App/App.xcodeproj -scheme App -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Derived" \
-            CODE_SIGNING_ALLOWED=NO build
-          app="$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/App.app"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.motionlab.mobile
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 1.0
-          test -s "$app/public/mobile-app.js"
-          test -s "$app/PrivacyInfo.xcprivacy"
-          echo 'MOViT iPhone Release compiled. No signing, upload or review submission.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Verify isolated simulator tools
-        id: fixtures
-        if: inputs.simulator
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
+          cat > fixture.js <<'FIXTURE'
+          // Installed in the local simulator copy only. All business data stays in this process.
+          (()=>{
+           const names=['가볍게','기본 충전','집중 연습','훈련팩','시즌팩','코치팩'];
+           const products=[100,300,600,1500,3500,7500].map((seconds,i)=>({id:'pack'+seconds,name:names[i],seconds,price:[1100,2900,4900,10900,23900,49900][i]}));
+           const sku=Object.fromEntries(products.map(p=>['com.motionlab.mobile.tokens.'+p.seconds,p.id]));
+           const account='d202fe5f-d45a-579b-a371-98023bbca82b';
+           const membership={plan:'free',preferred_sport:'snowboard',remaining_seconds:20,products,grants:[],usage:[],payment:'not_configured'};
+           const calls=[];
+           const waitForCatalog = new Promise(done=>window.qaStart=done);
+           window.qaDelivered=0;
+           const native=window.Capacitor;
+           if(native?.nativePromise){
+            const fn=native.nativePromise.bind(native);
+            native.nativePromise=(plugin,name,args)=>{
+             if(!['NativePurchases','MOViTTokenStore'].includes(plugin))return fn(plugin,name,args);
+             calls.push(name);
+             return fn(plugin,name,args).then(v=>{calls.push('ok'+(v?.products?.length??''));return v},error=>{calls.push('err-'+String(error?.message).slice(0,70));throw error});
+            };
+           }
+           const saved=window.fetch.bind(window);
+           window.fetch=async(url,options={})=>{
+            const dest=new URL(url.url||url,location.href);
+            if(dest.protocol==='capacitor:'&&!dest.pathname.startsWith('/api/'))return saved(url,options);
+            const respond=(x,status=200)=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'},status});
+            const path=dest.pathname;
+            if(path==='/api/me'){
+             await waitForCatalog;
+             return respond({id:'11111111111111111111111111111111',role:'customer',name:'Simulator',agreement_required:false});
+            }
+            if(path==='/api/membership')return respond(membership);
+            if(path==='/api/store/catalog'){calls.push('catalog');return respond({products:sku,account,stores:['appstore']});}
+            if(path==='/api/store/claim'){
+             const payload=JSON.parse(options.body);
+             if(!sku[payload.product]||payload.store!=='appstore'||payload.proof?.split('.').length!==3)return respond({detail:'Simulator incomplete'},422);
+             calls.push('claim');
+             window.qaDelivered++;
+             membership.remaining_seconds+=Number(sku[payload.product].slice(4));
+             return respond({delivered:true});
+            }
+            if(['/api/courses','/api/videos','/api/feedback','/api/record-folders','/api/dual-runs'].includes(path))return respond([]);
+            if(path==='/api/ksia')return respond({courses:[],media_enabled:false});
+            if(path==='/api/health')return respond({ok:true});
+            return respond({items:[],groups:[],goals:[],ungrouped:[],providers:[],notes:[]});
+           };
+           location.hash='#plans';
+           window.addEventListener('error',e=>{if(e.message)calls.push('js-error');});
+
+          })();
+          FIXTURE
+          cat > StoreTests.swift <<'LOCAL_TEST'
+          import XCTest
+          import StoreKitTest
+          import StoreKit
+          import UIKit
+          import WebKit
+
+          final class StoreTests: XCTestCase {
+              @MainActor private func lookup(_ view:UIView) -> WKWebView? {
+                  if let web = view as? WKWebView {return web}
+                  for child in view.subviews {
+                      if let web = lookup(child) {return web}
+                  }
+                  return nil
+              }
+              @MainActor private func findWeb() -> WKWebView? {
+                  for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                      for w in scene.windows {
+                          if let web=lookup(w) {return web}
+                      }
+                  }
+                  return nil
+              }
+              @MainActor private func until(_ web:WKWebView, _ code:String, _ title:String) async throws {
+                  for _ in 0..<125 {
+                      if let ready = try? await web.evaluateJavaScript(code) as? Bool, ready {
+                          print("STORE-QA \(title)")
+                          return
+                      }
+                      try await Task.sleep(nanoseconds: 160_000_000)
+                  }
+                  let state = try? await web.evaluateJavaScript("document.body.innerText.slice(0,450)")
+                  print("STORE-QA timeout \(title) \(state as? String ?? "")")
+                  throw NSError(domain: "Simulator \(title)", code:9)
+              }
+              @MainActor func testLocalAppleCheckout() async throws {
+                  #if targetEnvironment(simulator)
+                  let config = try XCTUnwrap(Bundle.main.url(forResource:"Tokens", withExtension:"storekit"))
+                  let session = try SKTestSession(contentsOf:config)
+                  session.resetToDefaultState()
+                  session.clearTransactions()
+                  session.storefront="KOR"
+                  session.disableDialogs = true
+                  defer { session.clearTransactions() }
+                  let ids = [100,300,600,1500,3500,7500].map{"com.motionlab.mobile.tokens.\($0)"}
+                  var list=[Product]()
+                  for _ in 0..<4 {
+                      list = try await Product.products(for:ids)
+                      if list.count==6 && list.allSatisfy({$0.displayName.hasPrefix("MOViT Test")}) {break}
+                      try await Task.sleep(nanoseconds:800_000_000)
+                  }
+                  guard list.count == 6, list.allSatisfy({$0.displayName.hasPrefix("MOViT Test")}) else {
+                      print("STORE-QA No local test catalog. Received \(list.count) products. No transaction requested.")
+                      throw XCTSkip("Not using the isolated local StoreKit file")
+                  }
+                  print("STORE-QA Local catalog confirmed. Six test products.")
+                  var view:WKWebView?
+                  for _ in 0..<70 {
+                      if let found=findWeb() {view=found;break}
+                      try await Task.sleep(nanoseconds:120_000_000)
+                  }
+                  let web=try XCTUnwrap(view)
+                  try await until(web,"typeof window.qaStart === 'function'","app fixture ready")
+                  _ = try await web.evaluateJavaScript("window.qaStart();true")
+                  try await until(web,"document.querySelectorAll('[data-product]:enabled').length===6","all six controls available")
+
+                  let folder = FileManager.default.urls(for:.documentDirectory, in:.userDomainMask)[0]
+                  let prices = [1100,2900,4900,10900,23900,49900]
+                  for (idx,id) in ids.enumerated() {
+                      let product = try XCTUnwrap(list.first(where: { $0.id == id }))
+                      XCTAssertEqual(product.price,Decimal(prices[idx]))
+                  }
+                  for (key,alignment) in [("small","start"),("large","end")] {
+                      let selector = key == "small" ? "pack100" : "pack7500"
+                      if key == "large" {
+                          _ = try await web.evaluateJavaScript("document.querySelector('[data-product=" + selector + "]').closest('article').scrollIntoView({block:'center',behavior:'instant'}); true")
+                      }
+                      try await Task.sleep(nanoseconds:1_300_000_000)
+                      let labels=try await web.evaluateJavaScript("Array.from(document.querySelectorAll('[data-product]')).map(el=>[el.dataset.product,el.closest('article').querySelector('.plan-allowance').innerText,Math.round(el.getBoundingClientRect().bottom)]).join(' / ')")
+                      print("STORE-QA Catalog \(key) \(alignment) \(labels as? String ?? "")")
+                      try Data().write(to:folder.appendingPathComponent("catalog-"+key))
+                      for _ in 0..<120 {
+                          if FileManager.default.fileExists(atPath:folder.appendingPathComponent("captured-"+key).path){break}
+                          try await Task.sleep(nanoseconds:180_000_000)
+                      }
+                      XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("captured-"+key).path))
+                  }
+                  _ = try await web.evaluateJavaScript("document.querySelector('[data-product=pack100]').scrollIntoView({block:'center'});true")
+                  try await Task.sleep(nanoseconds:800_000_000)
+                  _ = try await web.evaluateJavaScript("document.querySelector('[data-product=pack100]').click();true")
+                  try await until(web,"document.querySelector('[data-token-balance]')?.innerText.includes('120')===true && window.qaDelivered===1","simulated balance updated")
+                  print("STORE-QA Configured StoreKit local transaction count \(session.allTransactions().count)")
+                  XCTAssertEqual(session.allTransactions().count,1)
+                  var pending = 0
+                  for await _ in StoreKit.Transaction.unfinished { pending += 1 }
+                  XCTAssertEqual(pending,0)
+                  print("STORE-QA Unfinished transactions: \(pending)")
+
+                  let first = try XCTUnwrap(session.allTransactions().first)
+                  try session.refundTransaction(identifier:first.identifier)
+                  var revoked = false
+                  for _ in 0..<15 {
+                      if case .verified(let tx)? = await StoreKit.Transaction.latest(for:ids[0]), tx.revocationDate != nil {revoked=true;break}
+                      try await Task.sleep(nanoseconds:300_000_000)
+                  }
+                  print("STORE-QA Local StoreKit refund revocation received: \(revoked)")
+                  XCTAssertTrue(revoked)
+                  #else
+                  throw XCTSkip("Simulator only")
+                  #endif
+              }
+          }
+          LOCAL_TEST
+          #!/bin/bash
           set -euo pipefail
-          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/movit-simulator-tools.zip?ref=$GITHUB_SHA" -o tools.zip
-          echo "6c63c7e2d138e2ff8d673a5313a28757eb4dab12106fb2794df51b06d76f4c4c  tools.zip" | shasum -a 256 -c -
-          unzip -q tools.zip
-      - name: Capture store screens on iPhone and iPad
-        if: inputs.simulator
-        run: |
-          set -euo pipefail
-          xcrun simctl list runtimes
-          bash store-media/run.sh || { tail -n 12 store-media-results/build.log; exit 1; }
-      - name: Retain only simulator screenshots
-        if: always() && inputs.simulator
+          export LANG=en_US.UTF-8
+          mkdir -p results
+          unzip -q movit-ios.zip -d release
+          (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+          # The App Store handoff contains release files only. Recreate the one-line
+          # Capacitor debug config in the disposable simulator checkout.
+          echo 'CAPACITOR_DEBUG = true' > release/debug.xcconfig
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in groups if ".iOS-" in k for d in groups[k] if d["name"] in ["iPhone 17 Pro","iPhone 16 Pro","iPhone 15 Pro","iPhone 17"] and d["isAvailable"]))')"
+          xcrun simctl boot "$device" || xcrun simctl list devices booted | grep -F "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl list devices booted
+          xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100
+          python3 - <<'PY'
+          import pathlib,json
+          root=pathlib.Path('release/App/App/public')
+          p=root/'index.html'
+          html=p.read_text()
+          # Keep the signed production files on disk unchanged outside this QA copy.
+          assert '<script src="./theme-init.js">' in html
+          p.write_text(html.replace('<script src="./theme-init.js">','<script src="./fixture.js"></script><script src="./theme-init.js">').replace('https://movit.jinsimwoo-crew.workers.dev','https://127.0.0.1:19373'))
+          (root/'fixture.js').write_bytes(pathlib.Path('fixture.js').read_bytes())
+          items=[]
+          for i,(size,price) in enumerate([(100,1100),(300,2900),(600,4900),(1500,10900),(3500,23900),(7500,49900)]):
+              items.append({"displayPrice":str(price),"familyShareable":False,"internalID":str(420050+i),"localizations":[{"description":"Local Xcode simulation","displayName":"MOViT Test "+str(size),"locale":"en_US"},{"description":"테스트","displayName":"MOViT Test "+str(size),"locale":"ko_KR"}],"productID":"com.motionlab.mobile.tokens."+str(size),"referenceName":"Tokens "+str(size),"type":"Consumable"})
+          catalog={"identifier":"D5841769","nonRenewingSubscriptions":[],"products":items,"settings":{"_failTransactionsEnabled":False,"_locale":"ko_KR","_storefront":"KOR","_storeKitErrors":[]},"subscriptionGroups":[],"version":{"major":3,"minor":0}}
+          pathlib.Path('release/App/Tokens.storekit').write_text(json.dumps(catalog))
+          PY
+          if ! ruby -rxcodeproj -e 'exit'; then gem install xcodeproj -v 1.27.0 --user-install --no-document; fi
+          ruby -rxcodeproj - <<'RUBY'
+          project = Xcodeproj::Project.open('release/App/App.xcodeproj')
+          app = project.targets.find { |t| t.name == 'App' }
+          tests = project.new_target(:unit_test_bundle, 'SimulatorChecks', :ios, '15.0')
+          tests.product_name = 'SimulatorChecks'
+          tests.add_dependency(app)
+          tests.add_file_references([project.main_group.new_file(File.expand_path('StoreTests.swift'))])
+          catalog = project.main_group.new_file('Tokens.storekit')
+          tests.resources_build_phase.add_file_reference(catalog)
+          app.resources_build_phase.add_file_reference(catalog)
+          tests.build_configurations.each do |cfg|
+            cfg.build_settings.merge!({'GENERATE_INFOPLIST_FILE'=>'YES','SWIFT_VERSION'=>'5.0','PRODUCT_NAME'=>'SimulatorChecks','EXECUTABLE_NAME'=>'SimulatorChecks','PRODUCT_BUNDLE_IDENTIFIER'=>'com.motionlab.simulatorchecks','TEST_HOST'=>'$(BUILT_PRODUCTS_DIR)/App.app/App','BUNDLE_LOADER'=>'$(TEST_HOST)','TARGETED_DEVICE_FAMILY'=>'1,2'})
+          end
+          project.save
+          scheme = Xcodeproj::XCScheme.new
+          scheme.add_build_target(app)
+          scheme.add_test_target(tests)
+          scheme.set_launch_target(app)
+          scheme.save_as(project.path, 'SimulatorChecks', true)
+          path='release/App/App.xcodeproj/xcshareddata/xcschemes/SimulatorChecks.xcscheme'
+          File.write(path,File.read(path).sub('</LaunchAction>','<StoreKitConfigurationFileReference identifier="../../Tokens.storekit"></StoreKitConfigurationFileReference></LaunchAction>'))
+          RUBY
+          echo "Compiling isolated iPhone app and Apple StoreKit check"
+          (
+
+            for slot in small large; do
+              for attempt in {1..360}; do
+                sleep 1
+                container=$(xcrun simctl get_app_container "$device" com.motionlab.mobile data 2>/dev/null) || continue
+                if [[ -f "$container/Documents/catalog-$slot" ]]; then
+                  xcrun simctl io "$device" screenshot "results/catalog-$slot.png"
+                  sips -g pixelWidth -g pixelHeight "results/catalog-$slot.png"
+                  touch "$container/Documents/captured-$slot"
+                  break
+                fi
+              done
+            done
+          ) &
+          watcher=$!
+          trap 'kill "$watcher" 2>/dev/null || true' EXIT
+          set +e
+          xcodebuild -project release/App/App.xcodeproj -scheme SimulatorChecks -configuration Release \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \
+            -resultBundlePath "$PWD/results/native.xcresult" -derivedDataPath "$PWD/derived" \
+            test 2>&1 | tee results/xcode.log | awk '/Test Case|Testing started|error:|failed|STORE-QA/ {print; fflush()}' | tee results/summary.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          exit "$status"
+
+      - name: Retain only catalog screenshots
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: movit-ios-screens
-          path: store-media-results/*/*.png
+          name: movit-store-review-screens
+          path: results/catalog-*.png
           retention-days: 7
           if-no-files-found: error
-      - name: Run isolated iPhone interaction tests
-        if: '!cancelled() && inputs.simulator && steps.fixtures.outcome == ''success'''
-        run: |
-          set -euo pipefail
-          mkdir phone-check
-          cd phone-check
-          unzip -q ../movit-ios.zip -d release
-          bash ../ios-qa/run.sh

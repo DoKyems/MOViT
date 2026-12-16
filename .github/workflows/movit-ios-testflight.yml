@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   check:
-    if: github.repository == 'DoKyems/movit-ios-build' && github.actor == 'DoKyems' && github.ref == 'refs/heads/main'
+    if: github.repository == 'DoKyems/MOViT' && github.event.repository.private && github.actor == 'DoKyems' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 30
     steps:

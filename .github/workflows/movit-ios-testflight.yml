@@ -36,6 +36,9 @@ jobs:
           echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
           unzip -q movit-ios.zip -d release
           (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
+          version="$(awk '/MARKETING_VERSION = / {gsub(/;/, "", $3); print $3}' release/App/App.xcodeproj/project.pbxproj | sort -u)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || exit 1
+          echo "MOVIT_IOS_VERSION=$version" >> "$GITHUB_ENV"
       - name: Select a stable Xcode version
         run: |
           set -euo pipefail
@@ -60,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/verify-testflight.rb?ref=$REVISION" -o verify-testflight.rb
-          echo "6a96b5ce88e7e300238c6e805e244252f8ac4602a0ae6f15a3c53756812dece3  verify-testflight.rb" | shasum -a 256 -c -
+          echo "20e61b3d0a24f76bf9c2af08a16e062fc7fddc31bb15b41b6bc94f97c76d2854  verify-testflight.rb" | shasum -a 256 -c -
           ruby -c verify-testflight.rb
           unset GH_TOKEN
           python3 -m venv "$RUNNER_TEMP/ioscli"
@@ -100,7 +103,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=ZF7G8H34NC'
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.motionlab.mobile
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 1.0
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$MOVIT_IOS_VERSION"
           test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$PROJECT_BUILD_NUMBER"
           test -s "$app/PrivacyInfo.xcprivacy"
           cmp App/public/mobile-app.js "$app/public/mobile-app.js"
@@ -116,4 +119,4 @@ jobs:
           set -euo pipefail
           app-store-connect publish --path "$RUNNER_TEMP/ipa/*.ipa"
           ruby verify-testflight.rb
-          echo "MOViT 1.0 ($PROJECT_BUILD_NUMBER) is available to internal testers. No App Review submission." >> "$GITHUB_STEP_SUMMARY"
+          echo "MOViT $MOVIT_IOS_VERSION ($PROJECT_BUILD_NUMBER) is available to internal testers. No App Review submission." >> "$GITHUB_STEP_SUMMARY"

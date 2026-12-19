@@ -6,6 +6,8 @@ require 'uri'
 
 APP = '6842790304'
 BUILD = ENV.fetch('PROJECT_BUILD_NUMBER')
+RELEASE_VERSION = ENV.fetch('MOVIT_IOS_VERSION')
+abort('Invalid marketing version') unless RELEASE_VERSION.match?(/\A[0-9]+\.[0-9]+(?:\.[0-9]+)?\z/)
 abort('Unexpected build number') unless BUILD.match?(/\A[0-9]+\z/) && BUILD.to_i.positive?
 BASE = 'https://api.appstoreconnect.apple.com/v1/'
 
@@ -104,11 +106,11 @@ end
 abort('Processing still pending') unless build&.dig('attributes', 'processingState') == 'VALID'
 id = build.fetch('id')
 release = apple("builds/#{id}/preReleaseVersion").fetch('attributes')
-abort('Unexpected platform or release') unless release['platform'] == 'IOS' && release['version'] == '1.0'
+abort('Unexpected platform or release') unless release['platform'] == 'IOS' && release['version'] == RELEASE_VERSION
 abort('Expired build') if build.dig('attributes', 'expired')
 detail = -> { apple("builds/#{id}/buildBetaDetail").fetch('attributes')['internalBuildState'] }
 state = detail.call
-puts "MOViT 1.0 (#{BUILD}); internal state: #{state}"
+puts "MOViT #{RELEASE_VERSION} (#{BUILD}); internal state: #{state}"
 groups = apple("apps/#{APP}/betaGroups", query: {'limit'=>'200'}).select { |g| g.dig('attributes', 'isInternalGroup') }
 groups.select! { |g| g.dig('attributes','name') == 'MOViT 내부 결제 테스트' }
 abort('Expected MOViT internal group missing') unless groups.one?

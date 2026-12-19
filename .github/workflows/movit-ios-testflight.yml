@@ -36,7 +36,7 @@ jobs:
           echo "$DIGEST  movit-ios.zip" | shasum -a 256 -c -
           unzip -q movit-ios.zip -d release
           (cd release && shasum -a 256 -c SHA256SUMS >/dev/null)
-          version="$(awk '/MARKETING_VERSION = / {gsub(/;/, "", $3); print $3}' release/App/App.xcodeproj/project.pbxproj | sort -u)"
+          version="$(awk '/MARKETING_VERSION = / {sub(/;.*/, "", $3); print $3}' release/App/App.xcodeproj/project.pbxproj | sort -u)"
           [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || exit 1
           echo "MOVIT_IOS_VERSION=$version" >> "$GITHUB_ENV"
       - name: Select a stable Xcode version

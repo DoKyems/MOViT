@@ -40,6 +40,18 @@ I built MOViT for iOS and the web. I integrated person detection and tracking wi
 | **Measurement** | For the knee, the hip, knee and ankle form two vectors. Their angle in 3D can differ from what you see in the 2D video. |
 | **Playback** | A shared timestamp connects the source frame, the 3D view and the point on the graph. |
 
+## Follow one frame through the app
+
+The [example above](docs/motion.mjs) uses 36 synthetic poses per clip at 12 frames per second. Moving the playhead to **2.00 s** selects frame **24** on a zero-based timeline. The pose viewer and the graph read the same sample, so rotating the view leaves the plotted value unchanged.
+
+1. **Locate the joint.** The example reads the left hip, knee and ankle at indices 23, 25 and 27. Subtracting the knee coordinates from the hip and ankle gives two vectors with the knee as their common origin.
+2. **Measure the bend.** Divide the dot product by the product of the vector lengths, clamp the cosine to [−1, 1] and convert the inverse cosine to degrees. A straight leg approaches 180°. The drawing projects the points onto a plane, while the calculation retains depth.
+3. **Compare the clips.** The reference reads **159.3°** and the practice clip **141.2°**. The practice knee is bent further by **18.1°** at this instant. The simulator deliberately shifts the timing between clips, so a single difference can reflect *when* the athlete moved. Inspect the neighboring frames before drawing a conclusion about range of motion.
+
+### What the simulator can verify
+
+In [the simulator package](movit-simulator-tools.zip), `ios-qa/fixture.py` supplies repeatable pose sequences. Follow `ios-qa/SimulatorTests.swift` and `ios-qa/driver.js` to see how the test interacts with the app. Using fixed inputs lets me check playback and graph alignment without uploading an athlete’s recording. The fixture does not measure the accuracy of the hosted pose estimator.
+
 ## Reproduce the graph
 
 Run this standalone example with Node.js 18 or later. It uses the same synthetic joint coordinates as the simulator fixture and requires no app account, GPU or external packages.
